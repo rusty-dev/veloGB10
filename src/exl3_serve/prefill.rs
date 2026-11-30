@@ -508,8 +508,14 @@ impl Exl3Scheduler {
         // does not prefix the incoming prompt — capture the victim's snapshot to the SSD spill
         // tier BEFORE anything below resets/overwrites it. The D2H is the only in-round cost
         // (~0.1 s per 0.5-GiB snapshot); the disk write is the async part.
-        // PFXPOOL: the prefix pool takes it first (a device copy into memory); the SSD tier only gets what the pool
-        // did not keep.
+        // PFXPOOL: the prefix pool takes it first (a device copy into memory).
+        // PFXPOOL5: the SSD tier gets EVERY takeover capture, not only what the pool refused — a pool entry is
+        // volatile: `pool_emergency`/`pool_upkeep` free entries the moment the box is under the memory floor, and
+        // with the old `!held` gate that silently destroyed the conversation's only copy (GB10 dual-session
+        // 2026-11-30: the pool kept a 162k-token host state, the floor freed it while a subagent held the lane,
+        // and the host resumed at pos 0 and re-prefilled it twice over). The spill write is async, and #52's
+        // pre-D2H budget refuses it up front when it cannot fit, so the durable copy costs the extra D2H only
+        // when the disk tier has room for it.
         // PFXPOOL2: agree the pool back into one state (entries a rank freed under memory pressure) and give memory
         // back while any rank is under the floor — before the capture and the lookup below
         self.pool_upkeep()?;
@@ -518,9 +524,9 @@ impl Exl3Scheduler {
             if let Some(old) = self.cache[slot].clone() {
                 let own = old.len() <= end && key[..old.len()] == old[..];
                 if !own {
-                    let held = self.pool_capture_slot(slot, &old)?;
-                    if !held && self.spill.is_some() {
-                        self.spill_capture_slot(slot, &old)?;
+                    let _held = self.pool_capture_slot(slot, &old)?; // PFXPOOL5: RAM copy is a fast path, not a receipt
+                    if self.spill.is_some() {
+                        self.spill_capture_slot(slot, &old)?; // PFXPOOL5: durable copy regardless of what the pool kept
                     }
                 }
             }
